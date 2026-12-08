@@ -2,6 +2,7 @@
 
     QT_QPA_PLATFORM=offscreen python -m unittest discover tests
 """
+import json
 import os
 import shutil
 import sys
@@ -79,14 +80,54 @@ class ProfileStoreTests(unittest.TestCase):
         self.assertEqual((s2.aliases[3], s2.seen[3], s2.loaded), ("iRacing", {"FF": 70}, "x"))
 
 
+class NumberingMigrationTests(unittest.TestCase):
+    """Data saved with hid-fanatecff 0.2.3's setup numbers (one off: 1 = A SET) moves to the base's numbers."""
+
+    def setUp(self):
+        shutil.rmtree(TMP / "config", ignore_errors=True)
+        store.PROFILE_DIR.mkdir(parents=True)
+        store.STATE_FILE.write_text(json.dumps({
+            "aliases": {"2": "Main", "4": "iRacing"},
+            "seen": {"1": {"FF": 10}, "2": {"FF": 20}, "6": {"FF": 60}},
+            "loaded": "Mine", "last_slot": 2}))
+        (store.PROFILE_DIR / "Mine.toml").write_text(
+            'name = "Mine"\nsaved = "2026-10-02 19:35"\n\n[setup1]\nFF = 10\n\n'
+            '[setup2]\nname = "Main"\nFF = 20\n\n[setup5]\nFF = 50\n')
+
+    def test_renumbers_state_and_profiles_once(self):
+        store.migrate_numbering()
+        st = store.State()
+        self.assertEqual(st.aliases, {1: "Main", 3: "iRacing"})
+        self.assertEqual(st.seen, {store.AUTO: {"FF": 10}, 1: {"FF": 20}, 5: {"FF": 60}})
+        self.assertEqual((st.last_slot, st.loaded), (1, "Mine"))
+        p = store.load_all()[0]
+        self.assertEqual(p.slots, {1: {"FF": 20}, 4: {"FF": 50}})  # old setup 1 was A SET: dropped
+        self.assertEqual((p.aliases, p.saved), ({1: "Main"}, "2026-10-02 19:35"))
+        self.assertTrue((store.CONFIG_DIR / "profiles-old-numbering" / "Mine.toml").exists())
+        store.migrate_numbering()  # second run changes nothing
+        self.assertEqual(store.State().aliases, {1: "Main", 3: "iRacing"})
+        self.assertEqual(store.load_all()[0].slots, {1: {"FF": 20}, 4: {"FF": 50}})
+
+    def test_new_installs_need_nothing(self):
+        shutil.rmtree(TMP / "config")
+        store.migrate_numbering()
+        self.assertFalse(store.STATE_FILE.exists())
+        s = store.State()
+        s.aliases[1] = "Main"
+        s.save()
+        store.migrate_numbering()
+        self.assertEqual(store.State().aliases, {1: "Main"})
+
+
 class WindowBase(unittest.TestCase):
     onboarded = True  # skip the first-run baseline offer unless a test is about it
+    driver = "0.3.0"  # hid-fanatecff flavor of the fake sysfs
 
     def setUp(self):
         global FAKE
         shutil.rmtree(TMP / "sys", ignore_errors=True)
         shutil.rmtree(TMP / "config", ignore_errors=True)
-        FAKE = fakesys.FakeBase(TMP / "sys")
+        FAKE = fakesys.FakeBase(TMP / "sys", driver=self.driver)
         self.fake = FAKE
         self.links = []
 
@@ -299,7 +340,8 @@ class WindowTests(WindowBase):
     def test_settings_shows_device_info(self):
         info = {k: v.text() for k, v in self.win.info_values.items()}
         self.assertEqual(info["Firmware"], "2305")
-        self.assertEqual(info["Rim id"], "0x08")
+        self.assertEqual(info["Rim"], "CSL Steering Wheel Universal Hub")
+        self.assertEqual(self.win.info_values["Rim"].toolTip(), "Rim id 17, rim firmware 8")
         self.assertIn("0003:0EB7:0020.0003", info["Device"])
         self.assertTrue(info["Kernel"])
 
@@ -330,8 +372,9 @@ class WindowTests(WindowBase):
         self.win.close()
         self.win.state.last_slot = 4
         self.win.state.save()
-        for k in ("SLOT", "FF", "SEN"):
-            (self.fake.dev / k).write_text("0\n")  # driver has no data yet
+        self.fake.not_ready()  # driver has no data yet
+        for k in ("FF", "SEN"):
+            (self.fake.dev / k).write_text("0\n")
         self.fake.active = 4  # the base is really on setup 4
         self.fake.slots[4]["FF"] = 77
         self.win = MainWindow()  # before any events run: nothing usable is shown yet
@@ -354,6 +397,170 @@ class WindowTests(WindowBase):
         FAKE = self.fake = fakesys.FakeBase(TMP / "sys")
         self.win.refresh()
         self.assertIsNotNone(self.win.base)
+
+
+class AutoSetTests(WindowBase):
+    def pick_a_set_on_the_wheel(self):
+        self.fake.write_slot(store.AUTO)
+        pump(0.3)
+        self.win.refresh()
+        pump(0.3)
+
+    def test_a_set_is_not_offered_but_shown_read_only(self):
+        self.assertEqual(list(self.win.slot_cards), [1, 2, 3, 4, 5])
+        self.pick_a_set_on_the_wheel()
+        self.assertEqual(self.fake.read("SLOT"), store.AUTO)
+        self.assertEqual((self.win.ro_setup.text(), self.win.editing_lbl.text()), ("A SET", "A SET"))
+        self.assertTrue(self.win.auto_note.isVisibleTo(self.win))
+        self.assertFalse(self.win.controls["FF"].isEnabled())
+        self.assertEqual(self.win.controls["FUL"].box.value(), 100)  # its values are shown
+        self.assertFalse(self.win.tools_btn.isEnabled())
+        self.win.slot_cards[1].clicked.emit(1)
+        pump(0.3)
+        self.assertFalse(self.win.auto_note.isVisibleTo(self.win))
+        self.assertTrue(self.win.controls["FF"].isEnabled())
+
+    def test_profiles_leave_a_set_out(self):
+        self.pick_a_set_on_the_wheel()
+        with mock.patch.object(QInputDialog, "getText", return_value=("Mine", True)):
+            self.win.save_new_btn.click()
+        self.wait_idle()
+        p = next(x for x in store.load_all() if x.name == "Mine")
+        self.assertEqual(sorted(p.slots), [1, 2, 3, 4, 5])
+        self.assertEqual(self.fake.read("SLOT"), store.AUTO)  # back where it started
+
+    def test_brake_force_follows_the_raw_slot_byte(self):
+        self.assertEqual(self.win.controls["brF"].box.value(), 90)
+        self.win.slot_cards[3].clicked.emit(3)
+        pump(0.3)
+        self.assertEqual(self.win.controls["brF"].box.value(), 50)
+
+
+class OldDriverTests(WindowBase):
+    """hid-fanatecff 0.2.3: SLOT is the base's raw slot byte, so the app shifts it to the base's numbers."""
+    driver = "0.2.3"
+
+    def test_numbers_match_the_base(self):
+        self.assertEqual((self.fake.dev / "SLOT").read_text().strip(), "3")  # raw byte of SET 2
+        self.assertEqual(self.win.ro_setup.text(), "Setup 2")
+        self.assertEqual(self.win.controls["brF"].box.value(), 90)
+        self.assertEqual(self.win.info_values["Rim"].text(), "Rim id 0x08")
+
+    def test_set_5_can_be_selected(self):
+        self.win.slot_cards[5].clicked.emit(5)  # raw 6: refused by 0.2.3's sysfs, sent over hidraw
+        pump(0.3)
+        self.assertEqual(self.fake.read("SLOT"), 5)
+        self.fake.write_slot(store.AUTO)  # A SET picked on the wheel: raw byte 1
+        pump(0.3)
+        self.win.refresh()
+        pump(0.3)
+        self.assertEqual(self.win.ro_setup.text(), "A SET")
+
+
+class RimTests(WindowBase):
+    leds = None
+
+    def setUp(self):
+        global FAKE
+        super().setUp()
+        if self.leds:  # rebuild the fake with LEDs on the rim
+            self.win.close()
+            shutil.rmtree(self.fake.dev)
+            FAKE = self.fake = fakesys.FakeBase(TMP / "sys", driver=self.driver, leds=self.leds)
+            self.win = MainWindow()
+            self.wait_idle()
+        self.page = self.win.rim_page
+        self.win.tab_group.button(2).click()
+        self.hid = self.fake.dev / "device"
+
+    def test_rim_and_display(self):
+        self.assertIs(self.win.pages.currentWidget(), self.page)
+        self.assertEqual(self.page.rim_name.text(), "CSL Steering Wheel Universal Hub")
+        self.assertEqual((self.page.rim_id.text(), self.page.rim_fw.text()), ("17", "8"))
+        self.assertFalse(self.page.driver_note.isVisibleTo(self.page))
+        self.assertIn("share an id", self.page.rim_name.toolTip())
+        self.page.display_text.setText("1.2k")
+        self.assertEqual(self.page.preview.digits, [0, 0x86, 0x5B])  # k is blank, so the driver right-aligns
+        self.assertIn("k", self.page.display_warning.text())
+        self.page.show_btn.click()
+        self.assertEqual((self.hid / "display").read_text(), "1.2k")
+        self.page.clear_btn.click()
+        self.assertEqual((self.hid / "display").read_text(), " ")
+        self.assertEqual(self.page.display_text.text(), "")
+
+    def test_hub_without_leds(self):
+        self.assertTrue(self.page.no_leds.isVisibleTo(self.page))
+        self.assertIn("no LEDs", self.page.no_leds.text())
+        self.assertFalse(self.page.led_box.isVisibleTo(self.page))
+
+    def test_center_calibration(self):
+        btn = self.win.input_page.center_btn
+        self.assertTrue(btn.isEnabled())
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Cancel):
+            btn.click()
+        self.assertEqual((self.fake.dev / "CENTER").read_text(), "")
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Ok):
+            btn.click()
+        self.assertEqual((self.fake.dev / "CENTER").read_text(), "1\n")
+
+
+class RgbRimTests(RimTests):
+    leds = "rgb"
+
+    def led(self, name):
+        return self.page.led_buttons[name].led
+
+    def test_hub_without_leds(self):
+        pass
+
+    def test_leds_laid_out_like_the_rim_and_toggled(self):
+        self.assertEqual(list(self.page.led_buttons),
+                         ["LFLAG1", "LFLAG2", "LFLAG3"] + [f"RPM{n}" for n in range(1, 10)] +
+                         ["RFLAG1", "RFLAG2", "RFLAG3"])
+        self.assertTrue(self.page.custom_btn.isVisibleTo(self.page))
+        rpm1 = self.led("RPM1")
+        self.page.swatches[(255, 0, 0)].click()
+        self.page.led_buttons["RPM1"].clicked.emit(rpm1)
+        self.assertEqual((rpm1.is_on(), rpm1.color()), (True, (255, 0, 0)))
+        self.page.swatches[(0, 0, 255)].click()
+        self.page.led_buttons["RPM1"].clicked.emit(rpm1)  # lit in another color: takes the new one
+        self.assertEqual((rpm1.is_on(), rpm1.color()), (True, (0, 0, 255)))
+        self.page.led_buttons["RPM1"].clicked.emit(rpm1)  # same color: off
+        self.assertFalse(rpm1.is_on())
+        self.page.all_on_btn.click()
+        self.assertTrue(all(b.led.is_on() for b in self.page.led_buttons.values()))
+        self.page.all_off_btn.click()
+        self.assertFalse(any(b.led.is_on() for b in self.page.led_buttons.values()))
+
+    def test_rim_swap_seen_when_the_tab_is_opened(self):
+        wheel = next((self.hid / "ftec_wheel").iterdir())
+        for led in [d for d in wheel.iterdir() if "FLAG" in d.name]:
+            shutil.rmtree(led)
+        self.win.tab_group.button(0).click()
+        self.win.tab_group.button(2).click()
+        self.assertEqual(len(self.page.led_buttons), 9)
+
+    def test_test_sequence_restores_the_leds(self):
+        self.page.led_buttons["RPM3"].clicked.emit(self.led("RPM3"))
+        self.page.test_btn.click()
+        pump(4, until=lambda: not self.page._test_timer.isActive())
+        on = [n for n, b in self.page.led_buttons.items() if b.led.is_on()]
+        self.assertEqual(on, ["RPM3"])
+
+
+class OldDriverRimTests(WindowBase):
+    driver = "0.2.3"
+
+    def test_old_driver(self):
+        page = self.win.rim_page
+        self.assertTrue(page.driver_note.isVisibleTo(page) or not page.isVisible())
+        self.assertEqual(page.rim_id.text(), "0x08")
+        self.assertEqual(list(page.led_buttons), [f"RPM{n}" for n in range(1, 10)])
+        led = page.led_buttons["RPM2"].led
+        page.led_buttons["RPM2"].clicked.emit(led)
+        self.assertEqual((led.path / "brightness").read_text(), "1")
+        self.assertFalse(page.color_box.isVisibleTo(page))
+        self.assertFalse(self.win.input_page.center_btn.isEnabled())
 
 
 class BaselineTests(WindowBase):
@@ -568,7 +775,7 @@ class BaselineTests(WindowBase):
 
 class SettingsPanelTests(WindowBase):
     def test_system_check_dot_button_and_popup(self):
-        self.win.tab_group.button(2).click()
+        self.win.tab_group.button(3).click()
         dot, btn = self.win.check_dot, self.win.check_btn
         self.assertEqual(dot.property("state"), "warn")  # a suggestion: Check offered, not primary
         self.assertTrue(btn.isEnabled())

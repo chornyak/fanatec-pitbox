@@ -435,7 +435,7 @@ class FirstRunDialog(DialogFrame):
         v.addWidget(self.spacer, 1)
         return page
 
-    # -- behaviour -------------------------------------------------------------------------------
+    # -- behavior -------------------------------------------------------------------------------
     def recheck(self):
         checks = self.run_checks()
         self.check_list.set_checks(checks)

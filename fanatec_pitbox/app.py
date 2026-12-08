@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QLineEdit, QMenu, Q
 
 from . import __version__
 from . import profiles as store
-from .device import UeventWatcher, WheelBase, find_wheel_bases, open_tuning_link
+from .device import to_raw, UeventWatcher, WheelBase, find_wheel_bases, open_tuning_link
 from .params import GROUPS, STANDARD_KEYS, find_model, models_for, params_for
 from .input_view import InputPage
 from .inputs import InputReader, find_event_device
@@ -27,12 +27,18 @@ from .checks import run_checks, summary as checks_summary
 from .settings_ui import BaseSetupRow, Disclosure, ProfileRow, meta, rule, section, setting_row, status_dot
 from .wizard import BaselineDialog, FirstRunDialog, ModelDialog, SystemCheckDialog
 from .baselines import available as baselines_available
+from .rim_view import RimPage
 from .widgets import ParamControl, Segmented, SlotCard, repolish
 
 WRITE_GAP_MS = 30        # gap between individual value writes
 SETTLE_MS = 300          # wait after a setup switch so the driver holds the new setup's values
 POLL_MS = 1500           # fallback refresh / hot-plug detection
 AUTO_BACKUP_PREFIX = "Auto-backup "
+# A SET (the base's "auto" setup) isn't offered: games tested so far (ACC under Proton) never used it. If it
+# was picked on the wheel itself, its values are shown read-only.
+AUTO_TIP = "A SET was picked on the wheel base. This app tunes SET 1–5 only."
+AUTO_NOTE = ("The wheel base is on <b>A SET</b>, picked on the wheel itself. This app doesn't tune A SET, so its "
+             "values are shown read-only. Pick a setup on the left to tune it.")
 AUTO_BACKUPS_KEPT = 5
 
 
@@ -144,7 +150,7 @@ class MainWindow(QMainWindow):
         tabs = QHBoxLayout()
         tabs.setSpacing(28)
         self.tab_group = QButtonGroup(self)
-        for i, text in enumerate(("Tuning", "Input test", "Settings")):
+        for i, text in enumerate(("Tuning", "Input test", "Rim", "Settings")):
             tab = QPushButton(text, objectName="tab", checkable=True)
             tab.setCursor(Qt.PointingHandCursor)
             self.tab_group.addButton(tab, i)
@@ -167,9 +173,14 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         self.reader = InputReader(parent=self)
         self.input_page = InputPage(self.reader)
+        self.input_page.center_requested.connect(self._calibrate_center)
+        self.rim_page = RimPage()
+        self.rim_page.message.connect(lambda text: self.statusBar().showMessage(text, 6000))
         self.pages.addWidget(self._build_tuning_page())
         self.pages.addWidget(self.input_page)
-        self.pages.addWidget(self._build_settings_page())
+        self.pages.addWidget(self.rim_page)
+        self.settings_page = self._build_settings_page()
+        self.pages.addWidget(self.settings_page)
         self.tab_group.idClicked.connect(self._show_tab)
         v.addWidget(self.pages, 1)
 
@@ -180,8 +191,10 @@ class MainWindow(QMainWindow):
 
     def _show_tab(self, index: int):
         self.pages.setCurrentIndex(index)
-        if index == 2:
+        if self.pages.currentWidget() is self.settings_page:
             self._recheck_system()
+        elif self.pages.currentWidget() is self.rim_page:
+            self.rim_page.set_base(self.base)  # rims can be swapped while the app runs
         self._sync_input_reader()
 
     def _sync_input_reader(self):
@@ -264,6 +277,9 @@ class MainWindow(QMainWindow):
         self.tools_btn.setMenu(tools)
         head.addWidget(self.tools_btn)
         v.addLayout(head)
+        self.auto_note = QLabel(AUTO_NOTE, objectName="autoNote", wordWrap=True)
+        self.auto_note.hide()
+        v.addWidget(self.auto_note)
 
         # settings in panels grouped by meaning, two columns
         scroll = QScrollArea(widgetResizable=True)
@@ -329,17 +345,17 @@ class MainWindow(QMainWindow):
         return frame, grid
 
     def _build_settings_page(self):
-        """One page, four sections in a centred column: Wheel base, Profiles, Launch from Steam, About."""
+        """One page, four sections in a centered column: Wheel base, Profiles, Launch from Steam, About."""
         scroll = QScrollArea(widgetResizable=True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         holder = QWidget(objectName="scrollHolder")
-        centre = QHBoxLayout(holder)
-        centre.setContentsMargins(32, 32, 32, 48)
+        center = QHBoxLayout(holder)
+        center.setContentsMargins(32, 32, 32, 48)
         column = QWidget()
         column.setMaximumWidth(880)
-        centre.addStretch(1)
-        centre.addWidget(column, 100)
-        centre.addStretch(1)
+        center.addStretch(1)
+        center.addWidget(column, 100)
+        center.addStretch(1)
         v = QVBoxLayout(column)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(32)
@@ -379,8 +395,9 @@ class MainWindow(QMainWindow):
         fh.setContentsMargins(20, 14, 20, 14)
         fh.setSpacing(16)
         self.info_values = {}
-        for name in ("Firmware", "Rim id", "Device"):
-            value = QLabel(objectName="metaMono", textInteractionFlags=Qt.TextSelectableByMouse)
+        for name in ("Firmware", "Rim", "Device"):
+            value = QLabel(objectName="metaValue" if name == "Rim" else "metaMono",  # the rim is a name
+                           textInteractionFlags=Qt.TextSelectableByMouse)
             self.info_values[name] = value
             fh.addWidget(meta(name, value), 1)
         v.addWidget(footer)
@@ -663,6 +680,7 @@ class MainWindow(QMainWindow):
         self.live = {}
         self.params = params_for(base.product) if base else {}
         self._build_controls()
+        self.rim_page.set_base(base)
         if base:
             self.refresh()
         self._sync_input_reader()
@@ -685,7 +703,7 @@ class MainWindow(QMainWindow):
         def op():
             for slot in (other, target):
                 before = link.latest
-                link.select(slot)
+                link.select(to_raw(slot))
                 for _ in range(75):
                     if link.latest is not before:
                         break
@@ -701,8 +719,14 @@ class MainWindow(QMainWindow):
         return {k: v for k, v in self.live.items() if k not in ("SLOT", "advanced_mode")}
 
     def _slot_title(self, n: int) -> str:
-        alias = self.state.aliases.get(n)
-        return f"SETUP {n} · {alias}" if alias else f"SETUP {n}"
+        """'SETUP 2 · ACC' / 'A SET', as in messages."""
+        alias = self.state.aliases.get(n) if n != store.AUTO else None
+        label = store.slot_label(n).upper()
+        return f"{label} · {alias}" if alias else label
+
+    def _slot_name(self, n: int) -> str:
+        """The name shown for a setup: its alias, else 'Setup 2' / 'A SET'."""
+        return (self.state.aliases.get(n) if n != store.AUTO else None) or store.slot_label(n)
 
     def _update_view(self):
         """Sync every piece of UI that depends on device/app state."""
@@ -711,6 +735,7 @@ class MainWindow(QMainWindow):
         adv = self._advanced()
         idle = self.busy is None
         slot = self.live.get("SLOT")
+        auto = ready and adv and slot == store.AUTO  # A SET: shown, but games set it, so not edited here
 
         if b:
             m = self.model()
@@ -723,12 +748,13 @@ class MainWindow(QMainWindow):
                                         "  ·  choose your model in Settings")
                 self.model_lbl.setText(names[0].name)
             self.boost_tag.setVisible(bool(m and m.boost))
-            info = {"Device": b.name, "Firmware": b.info("fw_version") or "?", "Rim id": b.info("wheel_id") or "?"}
+            info = {"Device": b.name, "Firmware": b.info("fw_version") or "?", "Rim": b.rim() or "?"}
+            self.info_values["Rim"].setToolTip(b.rim_details())
         else:
             self.series_lbl.setText("")
             self.model_lbl.setText("No wheel base")
             self.boost_tag.hide()
-            info = {"Device": "—", "Firmware": "—", "Rim id": "—"}
+            info = {"Device": "—", "Firmware": "—", "Rim": "—"}
         home, config = str(Path.home()), str(store.CONFIG_DIR)
         info |= {"Updates": "Live (kernel events)" if self.watcher.active else "Polling every 1.5 s",
                  "Driver": f"hid-fanatecff {driver_version()}", "Kernel": os.uname().release,
@@ -764,7 +790,7 @@ class MainWindow(QMainWindow):
         for n, card in self.slot_cards.items():
             seen = self.state.seen.get(n)
             card.setVisible(not standard)
-            card.update_card(self.state.aliases.get(n), self._summary(seen), active=(n == slot and adv),
+            card.update_card(self._slot_name(n), self._summary(seen), active=(n == slot and adv),
                              enabled=ready and adv and idle)
         self.standard_card.setVisible(standard)
         if standard:
@@ -773,29 +799,30 @@ class MainWindow(QMainWindow):
         # tuning page
         self.mode_seg.set_value(1 if adv else 0)
         self.mode_seg.setEnabled(ready and idle)
-        self.tools_btn.setEnabled(ready and idle)
+        self.tools_btn.setEnabled(ready and idle and not auto)
         self.baseline_action.setEnabled(adv and b is not None and baselines_available(models_for(b.product)))
         for key, ctl in self.controls.items():
             ctl.setVisible(not standard or key in STANDARD_KEYS)
-            ctl.setEnabled(ready and not standard and (key in self.live or key in self.draft))
+            ctl.setEnabled(ready and not standard and not auto and (key in self.live or key in self.draft))
         for key, (frame, _lay) in self.group_panels.items():
             frame.setVisible(any(not c.isHidden() for k, c in self.controls.items() if self.params[k].group == key))
         if standard:
             self.editing_lbl.setText("Standard setup")
             self.editing_lbl.setToolTip("Read-only in this app: change these on the wheel.")
         else:
-            self.editing_lbl.setText((self.state.aliases.get(slot) or f"Setup {slot}") if ready and slot else "—")
-            self.editing_lbl.setToolTip(f"SETUP {slot}" if slot else "")
+            self.editing_lbl.setText(self._slot_name(slot) if ready and slot else "—")
+            self.editing_lbl.setToolTip(AUTO_TIP if auto else self._slot_title(slot) if slot else "")
+        self.auto_note.setVisible(auto)
         n = len(self.draft)
         self.dirty_bar.setVisible(bool(n))
-        self.write_btn.setEnabled(bool(n) and adv and idle)
+        self.write_btn.setEnabled(bool(n) and adv and idle and not auto)
         self.revert_btn.setEnabled(bool(n) and idle)
         self.draft_lbl.setText(f"{n} unwritten change{'s' if n != 1 else ''}" if n else "")
 
         for i, n in enumerate(store.SLOTS):  # setup names in the Steam drop-down
             alias = self.state.aliases.get(n)
             self.steam_setup.setItemText(i, f"Setup {n} · {alias}" if alias else f"Setup {n}")
-        if slot and not self._steam_setup_chosen:
+        if slot in store.SLOTS and not self._steam_setup_chosen:
             self._steam_setup_chosen = True  # start on the active setup, then leave the choice to the user
             self.steam_setup.setCurrentIndex(slot - 1)
 
@@ -813,7 +840,7 @@ class MainWindow(QMainWindow):
         repolish(self.model_value, muted=m is None)
         self.model_change_btn.setVisible(len(models) > 1)
         for n, row in self.base_setup_rows.items():
-            row.update_row(self.state.aliases.get(n) or f"Setup {n}", self._summary(self.state.seen.get(n)),
+            row.update_row(self._slot_name(n), self._summary(self.state.seen.get(n)),
                            active=(n == slot and adv))
         prof = self._profile(self.state.loaded)
         changed = prof.differs(self.state.seen) if prof else []
@@ -830,6 +857,14 @@ class MainWindow(QMainWindow):
                                loaded=name == self.state.loaded, selected=name == self.selected_profile,
                                can_load=can_save)
 
+        # input test: center calibration (hid-fanatecff 0.3.0)
+        can_center = bool(b) and b.can_center()
+        self.input_page.center_btn.setVisible(bool(b))
+        self.input_page.center_btn.setEnabled(can_center and b.writable())
+        self.input_page.center_btn.setToolTip(
+            "Make the wheel's current position its center." if can_center else
+            "Needs hid-fanatecff 0.3.0 or newer.")
+
         # header readouts
         state, text = ("ok", "Connected") if ready else ("warn", "Waiting…") if b else ("fail", "Not found")
         if self.base_dot.property("state") != state:
@@ -840,7 +875,7 @@ class MainWindow(QMainWindow):
         if ready and not adv:
             self.ro_setup.setText("Standard")
         elif slot:
-            self.ro_setup.setText(self.state.aliases.get(slot) or f"Setup {slot}")
+            self.ro_setup.setText(self._slot_name(slot))
         else:
             self.ro_setup.setText("—")
         prof = self._profile(self.state.loaded)
@@ -917,10 +952,11 @@ class MainWindow(QMainWindow):
                     break
                 yield 20
             else:
-                raise OperationFailed(f"The wheel base did not switch to SETUP {slot}.")
+                raise OperationFailed(f"The wheel base did not switch to {self._slot_title(slot)}.")
         yield SETTLE_MS
         if self.base.read("SLOT") != slot or self.base.read("advanced_mode") != 1:
-            raise OperationFailed(f"SETUP {slot} is no longer active; stopped to avoid writing to the wrong setup.")
+            raise OperationFailed(f"{self._slot_title(slot)} is no longer active; stopped to avoid writing to "
+                                  "the wrong setup.")
 
     def _g_write(self, values: dict[str, int]):
         """Write values into the active setup, read back, retry once. Returns {key: (wanted, actual)}."""
@@ -941,7 +977,7 @@ class MainWindow(QMainWindow):
         return {k: (v, self.base.read(k)) for k, v in todo.items()}
 
     def _g_read_all_slots(self):
-        """Read all 5 setups (switching through them) and return to the original one."""
+        """Read SET 1-5 (switching through them) and return to the original setup."""
         start = self.base.read("SLOT")
         slots = {}
         for n in store.SLOTS:
@@ -981,6 +1017,8 @@ class MainWindow(QMainWindow):
         if not self.draft or not self.base or self.busy:
             return
         slot = self.live.get("SLOT")
+        if slot == store.AUTO:
+            return
         values = dict(self.draft)
 
         def op():
@@ -1016,12 +1054,14 @@ class MainWindow(QMainWindow):
     def _select_slot(self, slot: int):
         if self.busy or slot == self.live.get("SLOT"):
             return
-        if not self._confirm_discard_draft(f"Switching to SETUP {slot}"):
+        if not self._confirm_discard_draft(f"Switching to {self._slot_title(slot)}"):
             return
         self._write("SLOT", slot)
         self.refresh()
 
     def _rename_slot(self, slot: int):
+        if slot == store.AUTO:
+            return  # games own A SET
         name, ok = QInputDialog.getText(self, f"Name SETUP {slot}",
                                         "Name for this setup, e.g. the game (empty to clear):",
                                         text=self.state.aliases.get(slot, ""))
@@ -1082,6 +1122,23 @@ class MainWindow(QMainWindow):
             return
         self.statusBar().showMessage("Tuning reset sent to the wheel base.", 5000)
         self.refresh_timer.start(400)
+
+    def _calibrate_center(self):
+        if not self.base or not self.base.can_center():
+            return
+        ok = QMessageBox.question(
+            self, "Set wheel center",
+            "Hold the wheel straight, in the position you want as center, then click OK.\n\n"
+            "The wheel base takes its current position as the new center. You can do this again at any time.",
+            QMessageBox.Ok | QMessageBox.Cancel, QMessageBox.Cancel)
+        if ok != QMessageBox.Ok:
+            return
+        try:
+            self.base.calibrate_center()
+        except OSError as e:
+            self.statusBar().showMessage(f"Setting the center failed: {e.strerror}", 8000)
+            return
+        self.statusBar().showMessage("Wheel center set to the current position.", 6000)
 
     def closeEvent(self, event):
         if self.busy:

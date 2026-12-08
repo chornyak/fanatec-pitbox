@@ -228,7 +228,7 @@ class ParamControl(QWidget):
 
 
 class SlotCard(QFrame):
-    """Sidebar entry for one of the wheel base's 5 setups: number box, app-side name, summary."""
+    """Sidebar entry for one of the wheel base's setups (SET 1-5): number box, app-side name, summary."""
 
     clicked = Signal(int)
     rename = Signal(int)
@@ -242,7 +242,8 @@ class SlotCard(QFrame):
         h = QHBoxLayout(self)
         h.setContentsMargins(12, 10, 10, 10)
         h.setSpacing(12)
-        self.number = QLabel("S" if standard else str(slot), objectName="slotNumber", alignment=Qt.AlignCenter)
+        self.number = QLabel("S" if standard else str(slot), objectName="slotNumber",
+                             alignment=Qt.AlignCenter)
         self.number.setFixedSize(26, 26)
         h.addWidget(self.number, 0, Qt.AlignVCenter)
         text = QVBoxLayout()
@@ -264,8 +265,8 @@ class SlotCard(QFrame):
         else:
             self.setToolTip("Click to make this the active setup on the wheel base.\nDouble-click or ✎ to name it.")
 
-    def update_card(self, alias: str | None, summary: str, active: bool, enabled: bool):
-        self.title.setText("Standard setup" if self.standard else (alias or f"Setup {self.slot}"))
+    def update_card(self, title: str | None, summary: str, active: bool, enabled: bool):
+        self.title.setText("Standard setup" if self.standard else (title or f"Setup {self.slot}"))
         self.summary.setText(summary)
         self.summary.setVisible(bool(summary))
         self.setEnabled(enabled or active)

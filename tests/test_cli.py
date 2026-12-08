@@ -18,7 +18,7 @@ class CliTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="pitbox-cli-"))
         self.fake = fakesys.FakeBase(self.tmp / "sys")
         (self.tmp / "config").mkdir()
-        (self.tmp / "config" / "state.json").write_text(json.dumps({"aliases": {"4": "iRacing"}}))
+        (self.tmp / "config" / "state.json").write_text(json.dumps({"aliases": {"4": "iRacing"}, "numbering": 2}))
         self.env = dict(os.environ, FANATEC_PITBOX_SYSFS=str(self.tmp / "sys"),
                         FANATEC_PITBOX_CONFIG=str(self.tmp / "config"))
 
@@ -60,6 +60,21 @@ class CliTests(unittest.TestCase):
         r = self.run_cli("--list")
         self.assertIn("* 2", r.stdout)
         self.assertIn("  4  iRacing", r.stdout)
+        self.assertNotIn("A SET", r.stdout)
+
+    def test_a_set_not_offered(self):
+        r = self.run_cli("--setup", "A")
+        self.assertNotEqual(self.fake.read("SLOT"), fakesys.AUTO)
+        self.assertIn("unknown setup 'A'", r.stderr)  # a warning only: the game still starts
+        self.fake.write_slot(fakesys.AUTO)  # picked on the wheel: --list says so
+        self.assertIn("* A  A SET (picked on the wheel base)", self.run_cli("--list").stdout)
+
+    def test_old_driver_numbers(self):
+        import shutil
+        shutil.rmtree(self.fake.dev)
+        self.fake = fakesys.FakeBase(self.tmp / "sys", driver="0.2.3")
+        self.run_cli("--setup", "3")
+        self.assertEqual((self.fake.dev / "SLOT").read_text().strip(), "4")  # raw byte of SET 3
 
 
 if __name__ == "__main__":

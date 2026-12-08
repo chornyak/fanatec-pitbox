@@ -1,13 +1,18 @@
 """App-side storage in ~/.config/fanatec-pitbox.
 
 - state.json: setup names (aliases), the last values seen per setup, and the loaded profile.
-- profiles/*.toml: a profile is a snapshot of all 5 setups of the wheel base plus their names,
-  used to back up the base or swap a complete set. Only one profile is "loaded" at a time.
+- profiles/*.toml: a profile is a snapshot of SET 1-5 of the wheel base plus their names, used to back
+  up the base or swap a complete set. Only one profile is "loaded" at a time.
+
+Setups are numbered as the base shows them: SET 1-5, plus A SET (AUTO here), which the app doesn't
+offer or keep in profiles (the base can still be on it, picked on the wheel). Data saved before version 0.2 used the
+numbers of hid-fanatecff 0.2.3, which were one off (1 = A SET, 2-5 = SET 1-4); see migrate_numbering().
 """
 
 import json
 import os
 import re
+import shutil
 import time
 import tomllib
 from dataclasses import dataclass, field
@@ -20,7 +25,18 @@ CONFIG_DIR = Path(os.environ.get("FANATEC_PITBOX_CONFIG",
 PROFILE_DIR = CONFIG_DIR / "profiles"
 _OLD_CONFIG_DIR = CONFIG_DIR.parent / "fanatec-dash"  # the app's name before it became Fanatec Pitbox
 STATE_FILE = CONFIG_DIR / "state.json"
-SLOTS = range(1, 6)
+SLOTS = range(1, 6)  # SET 1-5: editable, in profiles
+AUTO = 6  # A SET: not offered in the app, but the base can be on it
+NUMBERING = 2  # stored setup numbers match the base (see migrate_numbering)
+
+
+def slot_label(n: int) -> str:
+    return "A SET" if n == AUTO else f"Setup {n}"
+
+
+def _old_to_new(n: int) -> int | None:
+    """A setup number saved with hid-fanatecff 0.2.3's numbering, as the base numbers it."""
+    return AUTO if n == 1 else n - 1 if 2 <= n <= 6 else None
 
 
 @dataclass
@@ -54,6 +70,45 @@ def migrate_old_config() -> None:
     """Carry over setup names and profiles saved under the app's previous name."""
     if "FANATEC_PITBOX_CONFIG" not in os.environ and _OLD_CONFIG_DIR.is_dir() and not CONFIG_DIR.exists():
         _OLD_CONFIG_DIR.rename(CONFIG_DIR)
+
+
+def migrate_numbering() -> None:
+    """Renumber setups saved before NUMBERING 2 (hid-fanatecff 0.2.3's numbers, one off from the base).
+
+    Names, last seen values and the last active setup move to the base's numbers; profiles too, after
+    a copy of the profiles folder is kept in profiles-old-numbering/. A profile's old setup 1 was A SET,
+    which profiles no longer hold, so it is dropped."""
+    try:
+        data = json.loads(STATE_FILE.read_text())
+    except (OSError, ValueError):
+        return  # nothing saved yet: new data is numbered right from the start
+    if data.get("numbering", 1) >= NUMBERING:
+        return
+    for key in ("aliases", "seen"):
+        data[key] = {str(new): v for k, v in data.get(key, {}).items()
+                     if (new := _old_to_new(int(k))) is not None}
+    if data.get("last_slot"):
+        data["last_slot"] = _old_to_new(int(data["last_slot"]))
+    if PROFILE_DIR.is_dir() and any(PROFILE_DIR.glob("*.toml")):
+        backup = CONFIG_DIR / "profiles-old-numbering"
+        if not backup.exists():
+            shutil.copytree(PROFILE_DIR, backup)
+        for path in PROFILE_DIR.glob("*.toml"):
+            try:
+                old = tomllib.loads(path.read_text())
+            except (OSError, tomllib.TOMLDecodeError):
+                continue
+            slots, aliases = {}, {}
+            for k in range(2, 7):
+                table = old.get(f"setup{k}")
+                if isinstance(table, dict):
+                    n = _old_to_new(k)
+                    slots[n] = {key: int(v) for key, v in table.items() if key in PROFILE_KEYS}
+                    if table.get("name"):
+                        aliases[n] = str(table["name"])
+            save(Profile(old.get("name", path.stem), slots, aliases, old.get("saved", ""), path))
+    data["numbering"] = NUMBERING
+    STATE_FILE.write_text(json.dumps(data, indent=2) + "\n")
 
 
 def load_all() -> list[Profile]:
@@ -141,7 +196,8 @@ class State:
                 "last_slot": self.last_slot,
                 "last_advanced": self.last_advanced,
                 "onboarded": self.onboarded,
-                "models": self.models}
+                "models": self.models,
+                "numbering": NUMBERING}
         tmp = STATE_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=2) + "\n")
         tmp.replace(STATE_FILE)

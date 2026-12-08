@@ -96,7 +96,7 @@ _PARAMS = [
           "Lower it if the wheel is too heavy or forces clip. Stronger bases are often run well below 100%.",
           unit="%", group="steering"),
     Param("FFS", "Force Feedback Scale",
-          "How game forces are mapped to motor torque. <b>Peak</b> emphasises big forces such as impacts "
+          "How game forces are mapped to motor torque. <b>Peak</b> emphasizes big forces such as impacts "
           "and kerbs for more punch, at some cost to mid-range detail. <b>Linear</b> keeps the output "
           "proportional across the whole range. Peak is the more common choice.",
           min=0, max=1, choices=((0, "Linear"), (1, "Peak")), group="steering"),
@@ -106,7 +106,7 @@ _PARAMS = [
           unit="%", specials={0: "OFF"}, group="feel"),
     Param("NFR", "Natural Friction",
           "Constant friction, like a steering column without power assistance. Makes the wheel heavier "
-          "and steadier around the centre. Usually OFF; 5–10% for older cars or a more planted feel.",
+          "and steadier around the center. Usually OFF; 5–10% for older cars or a more planted feel.",
           unit="%", specials={0: "OFF"}, group="feel"),
     Param("NIN", "Natural Inertia",
           "Simulated rim weight: the wheel keeps its momentum and resists changes of direction. Mainly "
@@ -126,7 +126,7 @@ _PARAMS = [
           "sim's FFB. Normally left at 100%; set overall strength with FF instead.",
           max=120, step=10, unit="%", group="effects"),
     Param("SPR", "Spring Effect Strength",
-          "Scales spring (self-centring) effects requested by the game. Keep at 100% for sims that use "
+          "Scales spring (self-centering) effects requested by the game. Keep at 100% for sims that use "
           "their own spring effect (e.g. iRacing); sims that put everything in their main signal (e.g. "
           "ACC) are often run with it OFF. Some games only use springs in menus.",
           max=120, step=10, unit="%", group="effects"),
@@ -151,8 +151,8 @@ _PARAMS = [
           "100% brake. Higher needs more physical force, lower needs less. Around 75–85% is a common, "
           "realistic choice.",
           step=10, unit="%", group="rim"),
-    Param("ACP", "Analogue Paddles",
-          "Function of the rim's analogue paddles. Read-only on rims with a mode selector switch.",
+    Param("ACP", "Analog Paddles",
+          "Function of the rim's analog paddles. Read-only on rims with a mode selector switch.",
           min=1, max=4, choices=((1, "CbP"), (2, "CH"), (3, "Bt"), (4, "AnA")), group="rim"),
     Param("FUL", "FullForce",
           "Strength of FullForce effects: extra high-frequency feedback (e.g. engine and gear shifts) in "
@@ -164,7 +164,7 @@ _PARAMS = [
 # Settings the base's tuning menu offers in Standard mode (Fanatec FAQ: SEN, FF, NDP, BRF).
 STANDARD_KEYS = {"SEN", "FF", "NDP", "brF"}
 
-ACP_LABELS = {1: "Clutch bite point", 2: "Clutch / Handbrake", 3: "Brake / Throttle", 4: "Analogue axes"}
+ACP_LABELS = {1: "Clutch bite point", 2: "Clutch / Handbrake", 3: "Brake / Throttle", 4: "Analog axes"}
 
 # Keys stored in a profile, in the order they are applied. advanced_mode is deliberately excluded:
 # switching the base to Standard mode and back can overwrite the active setup slot (seen on CSL DD).

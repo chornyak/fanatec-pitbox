@@ -19,7 +19,7 @@ ABS_NAMES = {0: "X", 1: "Y", 2: "Z", 3: "RX", 4: "RY", 5: "RZ", 6: "THROTTLE", 7
 
 STEPS = [
     ("baseline", "Hands and feet off everything for a couple of seconds"),
-    ("steer", "Turn the wheel slowly to the LEFT stop, then to the RIGHT stop, then back to centre"),
+    ("steer", "Turn the wheel slowly to the LEFT stop, then to the RIGHT stop, then back to center"),
     ("steer90", "Turn the wheel exactly a quarter turn (90°) to the RIGHT and hold it there"),
     ("clutch", "Press the CLUTCH pedal fully and release"),
     ("brake", "Press the BRAKE as hard as you would in a full stop, then release"),

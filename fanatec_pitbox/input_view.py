@@ -3,10 +3,10 @@
 import time
 from importlib import resources
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from .inputs import PEDALS, InputReader
 
@@ -82,7 +82,7 @@ class WheelGraphic(QWidget):
                    "—" if self.position is None else _signed(self.angle))
         y += 40 + 12 + 8
 
-        # range strip: groove, teal from the centre to the position, centre tick, white handle
+        # range strip: groove, teal from the center to the position, center tick, white handle
         half = self.range_deg / 2
         strip_w = min(560, w - 40)
         x0 = (w - strip_w) / 2
@@ -176,7 +176,7 @@ class PedalBar(QWidget):
 
 
 class ShiftIndicator(QWidget):
-    """Two circles joined by a line, labelled at the ends; a circle fills yellow briefly on each shift."""
+    """Two circles joined by a line, labeled at the ends; a circle fills yellow briefly on each shift."""
 
     def __init__(self, title_top="Downshift", title_bottom="Upshift", parent=None):
         super().__init__(parent)
@@ -261,16 +261,24 @@ class HPattern(QWidget):
         p.drawText(QRectF(0, 132 + 14, self.width(), 16), Qt.AlignCenter, "H-PATTERN")
 
 
-def _panel(title: str):
+def _panel(title: str, extra: QWidget | None = None):
+    """A panel with a group title; `extra` (e.g. a button) sits at the right of the title."""
     frame = QFrame(objectName="panel")
     v = QVBoxLayout(frame)
     v.setContentsMargins(20, 16, 20, 20)
     v.setSpacing(12)
-    v.addWidget(QLabel(title, objectName="groupTitle"))
+    head = QHBoxLayout()
+    head.addWidget(QLabel(title, objectName="groupTitle"))
+    head.addStretch(1)
+    if extra is not None:
+        head.addWidget(extra)
+    v.addLayout(head)
     return frame, v
 
 
 class InputPage(QWidget):
+    center_requested = Signal()
+
     def __init__(self, reader: InputReader, parent=None):
         super().__init__(parent)
         self.reader = reader
@@ -286,7 +294,10 @@ class InputPage(QWidget):
         grid.setSpacing(16)
         outer.addLayout(grid, 1)
 
-        wheel_panel, wl = _panel("STEERING")
+        self.center_btn = QPushButton("Set center…", objectName="small")
+        self.center_btn.setCursor(Qt.PointingHandCursor)
+        self.center_btn.clicked.connect(self.center_requested)
+        wheel_panel, wl = _panel("STEERING", self.center_btn)
         wl.setContentsMargins(20, 16, 20, 24)
         self.wheel = WheelGraphic()
         wl.addWidget(self.wheel, 1)

@@ -12,7 +12,7 @@ import sys
 import time
 
 from . import profiles as store
-from .device import find_hidraw, find_wheel_bases
+from .device import find_hidraw, find_wheel_bases, to_raw
 
 
 def _warn(msg: str):
@@ -45,13 +45,13 @@ def switch_setup(slot: int) -> bool:
         try:
             base.write("SLOT", slot)
         except OSError as e:
-            _warn(f"could not switch to SETUP {slot}: {e.strerror}")
+            _warn(f"could not switch to {_label(slot)}: {e.strerror}")
             return False
         for _ in range(50):
             if base.read("SLOT") == slot:
                 return True
             time.sleep(0.02)
-        _warn(f"the wheel base did not confirm SETUP {slot}")
+        _warn(f"the wheel base did not confirm {_label(slot)}")
         return False
     # After a reboot the driver has no data from the base yet; select the setup directly, as the app does.
     node = find_hidraw(base)
@@ -64,13 +64,17 @@ def switch_setup(slot: int) -> bool:
     try:
         fd = os.open(node, os.O_RDWR)
         try:
-            os.write(fd, bytes([0xFF, 0x03, 0x01, slot]) + bytes(60))
+            os.write(fd, bytes([0xFF, 0x03, 0x01, to_raw(slot)]) + bytes(60))
         finally:
             os.close(fd)
     except OSError as e:
-        _warn(f"could not switch to SETUP {slot}: {e.strerror}")
+        _warn(f"could not switch to {_label(slot)}: {e.strerror}")
         return False
     return True
+
+
+def _label(slot: int) -> str:
+    return store.slot_label(slot).upper()
 
 
 def main(argv: list[str]) -> int:
@@ -79,7 +83,8 @@ def main(argv: list[str]) -> int:
         description="Fanatec Pitbox. Without options the app opens. In Steam launch options: "
                     "fanatec-pitbox --setup 3 %command%")
     parser.add_argument("--setup", metavar="SETUP",
-                        help="make this setup active (1-5, or a name you gave it in the app), then run COMMAND")
+                        help="make this setup active (1-5, or a name you gave it in the app), "
+                             "then run COMMAND")
     parser.add_argument("--list", action="store_true", help="list the setups and which one is active")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="game command to run afterwards (%%command%%)")
     args = parser.parse_args(argv)
@@ -90,8 +95,9 @@ def main(argv: list[str]) -> int:
         bases = find_wheel_bases()
         active = bases[0].read("SLOT") if bases and bases[0].ready() else None
         for n in store.SLOTS:
-            name = state.aliases.get(n, "")
-            print(f"{'*' if n == active else ' '} {n}  {name}".rstrip())
+            print(f"{'*' if n == active else ' '} {n}  {state.aliases.get(n, '')}".rstrip())
+        if active == store.AUTO:
+            print("* A  A SET (picked on the wheel base)")
         if not bases:
             _warn("no Fanatec wheel base found")
 
@@ -102,7 +108,7 @@ def main(argv: list[str]) -> int:
         elif switch_setup(slot):
             state.last_slot = slot
             state.save()
-            print(f"fanatec-pitbox: SETUP {slot}{' · ' + state.aliases[slot] if state.aliases.get(slot) else ''}"
+            print(f"fanatec-pitbox: {_label(slot)}{' · ' + state.aliases[slot] if state.aliases.get(slot) else ''}"
                   " is active", file=sys.stderr)
 
     if command:

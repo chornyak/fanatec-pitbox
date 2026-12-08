@@ -164,7 +164,7 @@ QPushButton:hover, QToolButton#menuButton:hover {
 QPushButton:pressed {
     background: #1f2126;
 }
-QPushButton:disabled {
+QPushButton:disabled, QToolButton#menuButton:disabled {
     border-color: #2a2c30;
     color: #55585e;
 }
@@ -465,7 +465,25 @@ QLabel#infoIcon {
     font-size: 9px;
     font-weight: 700;
 }
-QFrame#dirtyBar {
+QPushButton#swatch {
+    border: 1px solid #3a3d42;
+    border-radius: 11px;
+    padding: 0;
+    min-width: 0;
+}
+QPushButton#swatch[selected="true"] {
+    border: 2px solid #e8e8e9;
+}
+#autoNote {
+    background: #17181b;
+    border: 1px solid #232529;
+    border-left: 3px solid #2bb8aa;
+    border-radius: 6px;
+    padding: 10px 14px;
+    color: #a9acb1;
+    font-size: 13px;
+}
+#dirtyBar {
     background: #1c1b10;
     border-top: 1px solid #4d4a1c;
 }
